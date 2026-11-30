@@ -7,12 +7,38 @@ We take a trained LightGBM regressor, freeze its tree structure, and let differe
 | Phase | What | Status |
 |---|---|---|
 | 1 | Foundation: data, base model, leaf inspector, patcher, design matrix, tests, notebook 01 | ✅ done |
-| 2 | Non-LLM arms (`original`, `random_opt`, `sparse_opt`, `refit`, `retrain`) + runner | next (no API cost) |
-| 3 | LLM client (OpenRouter, cache/replay, budget guard), query tool, prompts | – |
-| 4 | LLM arms on DeepSeek V4.1 Flash | – |
-| 5 | Corruption experiment, results notebook, blog post | – |
+| 2 | Non-LLM arms (`original`, `random_opt`, `sparse_opt`, `refit`, `retrain`) + runner | ✅ done (gate results below) |
+| 3 | LLM client (OpenRouter, cache/replay, budget guard), query tool, prompts, LLM arms | ✅ done |
+| 4 | LLM arms on DeepSeek V4.1 Flash | ◐ run 0 of 3 done → **preliminary results below** |
+| 5 | Corruption experiment | not run |
 
-No experimental results yet.
+## Results (preliminary: 1 LLM run per seed)
+
+**In this setting, the LLM did not beat standard supervised ML.** Letting it choose which leaves to edit (`llm_select`) left the model as good as it was. Letting it also choose the values (`llm_direct`) made the model slightly worse. Simply retraining on the extra data was the only method that clearly helped.
+
+The pre-registered rule ([PLAN.md §8](PLAN.md)) asks three questions of each LLM method. Each cell is the paired change in test RMSE over 5 seeds; a verdict needs the 95% CI to exclude 0.
+
+| LLM method | Dataset | Q1: better than a numerical optimizer (same data, same budget)? | Q2: better than the unedited model? | Q3: better than retraining? |
+|---|---|---|---|---|
+| `llm_select` (LLM picks leaves, ridge sets values) | delivery (synthetic) | yes, −0.17%* | no difference | no difference |
+| | California Housing | no difference | no difference | worse, +1.84% |
+| `llm_direct` (LLM picks leaves and values) | delivery (synthetic) | no difference | worse, +0.38% | worse, +0.44% |
+| | California Housing | worse, +0.59% | worse, +0.57% | worse, +2.45% |
+
+\* Only because the optimizer (`sparse_opt`) makes the model slightly worse on this dataset, and the LLM's leaf choices are less harmful. It is not counted as the LLM adding value.
+
+- **Picking numbers is where it goes wrong.** `llm_direct` lowers error on the calibration data it sees but raises it on test, and on the synthetic dataset it moves the model *away* from the true function (RMSE vs truth 1.444 vs 1.420 unedited). Ridge regression shrinks edits towards zero; the LLM's hand-picked deltas fit noise.
+- **Feature names barely matter.** With anonymised features (`f0…f7`), `llm_select` behaves the same. `llm_direct` was less harmful with real names on the delivery data (−1.5%), mostly from two seeds.
+- **There was little to fix.** The base models are early-stopped; no budgeted edit method, LLM or numerical, improved them. See [Phase 2 results](#phase-2-gate-results-non-llm-arms).
+- **Cost:** 222 calls to DeepSeek V4.1 Flash, 1.8M tokens, **$0.65** for the run (≈ ₹67 for the whole project, including the setup measurements).
+
+**Limitations.** One of the three planned LLM runs per seed, so LLM sampling variance isn't measured. One cheap model. LightGBM regression only, in-distribution data. The planned corruption experiment (can the LLM find deliberately broken leaves?) was not run, so these results say nothing about repairing a model that has something to repair. Details and every deviation: [PLAN.md changelog, 2026-11-30](PLAN.md).
+
+**Reproduce without an API key** (≈ 3 min; every LLM response comes from [`llm_cache/`](llm_cache/)):
+```bash
+python -m tree_surgery.runner --arms all --llm replay --run-ids 0 --out results/replay_check
+```
+Figures and tables: [`notebooks/03_results.ipynb`](notebooks/03_results.ipynb) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/debabrot/research-llm-model-optimization/blob/v0.4-preliminary/notebooks/03_results.ipynb). Replay needs the pinned `lightgbm==4.7.0` and `pydantic==2.14.4` (`uv sync` or `requirements.txt`): pydantic's error messages are part of some cached conversations.
 
 ---
 
@@ -54,8 +80,23 @@ python scripts/quickstart.py --dataset california --seed 2
 # 3. Walk through it interactively
 jupyter lab notebooks/01_leaf_surgery_101.ipynb
 
-# 4. LLM cost estimator (no API calls; assumptions until Phase 3 measures real tokens)
-python scripts/estimate_cost.py
+# 4. Run the non-LLM experiment grid: 2 datasets x 5 seeds x 5 arms (~1 min)
+python -m tree_surgery.runner                     # writes results/phase2/{results.csv,candidates.jsonl,summary.md}
+python -m tree_surgery.runner --datasets delivery --seeds 0 1 --arms original sparse_opt
+
+# 5. Dry-run the LLM arms with an offline mock (no key, no spend; ~3 min for the full grid)
+python -m tree_surgery.runner --arms all --llm mock --datasets delivery --seeds 0
+python scripts/measure_tokens.py --dry            # token/cost projection for the full grid
+
+# 6. Phase 3 gate, real calls (needs .env, about ₹3-6, hard-capped at ₹15)
+python scripts/measure_tokens.py
+python scripts/measure_tokens.py --approaches llm_direct     # one arm only
+
+# 7. Phase 4: one run index at a time (keeps a partial grid balanced if the budget cap is hit)
+python -m tree_surgery.runner --arms all --llm live --run-ids 0 --out results/phase4_run0
+
+# 8. Reproduce the published Phase 4 run 0 from the cache (no key, no spend)
+python -m tree_surgery.runner --arms all --llm replay --run-ids 0 --out results/replay_check
 ```
 
 Expected output from `quickstart.py` (D1, seed 0):
@@ -90,21 +131,21 @@ cand.rollback()                                        # exact undo
 
 ---
 
-## API keys: not needed yet
+## API keys: only for live LLM runs
 
-Phases 1–2 make **no LLM calls**. The OpenRouter settings are already in [`configs/experiment.yaml`](configs/experiment.yaml) (model IDs, per-session limits, a ₹200 spend cap), but nothing reads them until Phase 3. When it's time:
+Phases 1–2, the mock (`--llm mock`) and replay (`--llm replay`, the default) make **no paid calls** and need no key. Live runs read the OpenRouter settings in [`configs/experiment.yaml`](configs/experiment.yaml) (model IDs, per-session limits, prices, a ₹200 spend cap). Install the LLM extras (`uv sync --extra llm` or `pip install -e ".[llm]"`), then:
 
 1. In OpenRouter → Settings → Keys, create a **new key just for this project** with a **credit limit of $2.10 (≈ ₹200)**. OpenRouter rejects calls past that limit, whatever the code does.
 2. `cp .env.example .env` and paste the key into `OPENAI_API_KEY`. `.env` is git-ignored; never commit it or paste it into a chat.
 3. In Colab, use the 🔑 Secrets panel with the same variable names instead of a `.env` file.
 
-The client will also stop itself before the call that would cross the cap, and it caches every response, so re-running costs nothing (`LLM_MODE=replay`).
+The client also refuses any call whose worst case (estimated input + `max_tokens` output) could cross the cap, keeping a running total in `llm_cache/spend_ledger.json` across runs. Every response is cached in `llm_cache/<model>.jsonl`, so a re-run, or a run that was interrupted and resumed, only pays for new calls. `--llm replay` reads only the cache and fails on a miss.
 
 **Budget plan (Option A, ≈ ₹100–185):** DeepSeek V4.1 Flash only, full grid (both approaches, named + anon, both datasets, 5 seeds, 3 runs). Each run has 10 candidates in 2 rounds of 5, and each session allows ≤ 3 leaf queries of 30 rows. Claude Opus 5.5 is configured but out of this budget. See the PLAN.md changelog.
 
 ---
 
-## What's in Phase 1
+## What's in the package
 
 | Module | Does |
 |---|---|
@@ -113,6 +154,13 @@ The client will also stop itself before the call that would cross the cap, and i
 | `tree_surgery/inspector.py` | Decision path → readable rule for every leaf, calibration residual stats, leaf-line rendering |
 | `tree_surgery/patcher.py` | Independent edit candidates, atomic validated edits, exact rollback, save/load |
 | `tree_surgery/design_matrix.py` | Sparse one-hot leaf matrix: `predict(X) == X_leaf @ leaf_values` |
+| `tree_surgery/optimizers.py` | *(Phase 2)* Closed-form ridge on a leaf subset (λ on validation), OMP and Lasso-path leaf selection |
+| `tree_surgery/arms.py` | *(Phase 2)* All arms behind one interface; `EditArm` enforces the budget, selects on validation, verifies `ŷ + X·d` |
+| `tree_surgery/evaluation.py` | Metrics, paired differences, bootstrap CI, Wilcoxon |
+| `tree_surgery/runner.py` | *(Phase 2)* Experiment grid from config → `results/<phase>/`; `--llm mock\|replay\|live` for LLM arms |
+| `tree_surgery/llm_client.py` | *(Phase 3)* OpenRouter (OpenAI-compatible) and Anthropic clients, cache/replay keyed on (model, messages, params, run), budget guard, mock |
+| `tree_surgery/prompts.py` | *(Phase 3)* Static prompt, history block, `query_leaves` tool, Pydantic output schemas, named/anon leaf views |
+| `tree_surgery/llm_session.py` | *(Phase 3)* One session: ≤ 3 queries → JSON proposal, one retry on invalid output; scripted mock policy |
 
 **Guarantees covered by tests:**
 - Editing leaf (t, l) by δ moves exactly the samples in that leaf, by exactly δ.
@@ -120,6 +168,35 @@ The client will also stop itself before the call that would cross the cap, and i
 - Candidates are fully independent.
 - Save/load and rollback are bit-exact.
 - Every rendered rule selects exactly the rows LightGBM routes to that leaf, including missing-value handling.
+- *(Phase 3)* The LLM conversation is identical when validation and test labels change (feedback is calibration-only); `anon` prompts contain no real feature names, descriptions or target name, and its instructions match `named` word for word; the static prompt lists no leaves; replay reproduces a live run exactly, and a run index outside the cache fails rather than reusing another run; the budget guard refuses before calling.
+- *(Phase 2)* Edit arms never exceed 10 leaves / 10 candidates (violations raise); arm outcomes don't change when test labels are replaced with NaN; the chosen candidate is the validation optimum; the patched model equals the linear prediction; OMP recovers planted leaf edits (up to leaves that are identical on calibration).
+
+## Phase 2 gate results (non-LLM arms)
+
+Test RMSE, mean over 5 seeds. Δ is the paired difference vs `original` with a 95% bootstrap CI (negative = better). Full tables: [`results/phase2/summary.md`](results/phase2/summary.md).
+
+| Arm | Budget | D1 test RMSE | D1 vs truth | Δ vs original (D1) | D2 test RMSE | Δ vs original (D2) |
+|---|---|---|---|---|---|---|
+| `original` | – | 4.2917 | 1.4197 | – | 0.4586 | – |
+| `random_opt` | ≤ 10 leaves | 4.2953 | 1.4262 | +0.09% (n.s.) | 0.4588 | +0.03% (n.s.) |
+| `sparse_opt` | ≤ 10 leaves | 4.2988 | 1.4385 | **+0.16%, worse on 5/5 seeds** | 0.4585 | −0.02% (n.s.) |
+| `refit` | all leaves | 4.2907 | 1.4227 | −0.02% (n.s.) | 0.4583 | −0.08% |
+| `retrain` | new model | 4.2893 | 1.3664 | −0.06% (n.s.) | 0.4502 | **−1.84%, better on 5/5** |
+
+**What this says.** The early-stopped base model leaves almost nothing for a 10-leaf edit to fix. Edits fitted on calibration always lower calibration RMSE, and validation picks the candidate that looks best, but test RMSE doesn't follow. On D1 the main numerical competitor is slightly *worse* than doing nothing. Only retraining, which also learns new structure from the extra data, clearly helps, and only on California Housing. This is the bar the LLM arms will be measured against in Phase 4.
+
+## Phase 3: how the LLM arms work
+
+One **run** = 10 candidates in 2 **sessions** of 5. In each session the LLM:
+
+1. reads a fixed **static prompt**: the task, the dataset (`named`: names, units, descriptions; `anon`: `f0..fN` with ranges only), a model summary with counts only, the leaf-line format and the answer schema;
+2. reads the **history**: previous candidates and their *calibration* RMSE (validation and test are never shown);
+3. calls `query_leaves` up to 3 times (filter by features, rule text, tree, n_cal, residual; sort by any column; ≤ 30 rows). This is its only view of the leaves: nothing is pre-ranked for it;
+4. answers with JSON, validated with Pydantic (leaves exist, ≤ 10 per candidate, no duplicates, |δ| ≤ 0.5·std(y) for `llm_direct`). An invalid answer gets one retry with the error; a second failure counts as 5 failed candidates.
+
+`llm_select` then goes through exactly the same path as `sparse_opt` (ridge on calibration, λ and the reported candidate chosen on validation). `llm_direct` applies the LLM's own deltas.
+
+**Gate status.** A mock dry run of the full grid (120 LLM runs, 240 sessions, 720 calls) ran with no failures ([`results/phase3_mock_dryrun/`](results/phase3_mock_dryrun/summary.md)). Measured prompt sizes project the real grid at **≈ ₹90–160 on DeepSeek Flash** (`python scripts/measure_tokens.py --dry`). The last step needs your key: `python scripts/measure_tokens.py` makes ~32 real calls (≈ ₹3–6, capped at ₹15), prints real token counts, the projected grid cost and the exact model id to pin. Those calls are cached and reused by the real run.
 
 ## D1: the delivery-time generator
 
@@ -141,8 +218,12 @@ y = f + N(0, σ²),  σ = 2.47·(0.5 + distance_km/5)   # heteroscedastic, SNR �
 PLAN.md                   research plan + changelog of every decision
 configs/experiment.yaml   all fixed settings (incl. LLM budget)
 tree_surgery/             the package
-scripts/                  quickstart.py, estimate_cost.py
+scripts/                  quickstart.py, measure_tokens.py (Phase 3 gate), estimate_cost.py (pre-Phase 3 model)
 notebooks/01_…            leaf surgery walkthrough (Phase 1)
+notebooks/03_results      preliminary results: tables and blog figures (replay, no key)
 tests/                    pytest suite
-llm_cache/, results/      filled from Phase 3 onward (committed)
+results/phase2/           non-LLM gate run (committed)
+results/phase3_mock_dryrun/  mock dry run of the full grid (machinery check, not a result)
+results/phase4_run0/      Phase 4 run 0: the published preliminary results (+ figures/ from notebook 03)
+llm_cache/                real LLM responses + spend ledger, from the Phase 3 gate onward (committed)
 ```

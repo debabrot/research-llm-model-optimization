@@ -1,17 +1,19 @@
 [project]
 name = "tree-surgery"
-version = "0.1.0"
+version = "0.3.0"
 description = "Can an LLM in the optimization loop beat standard optimization when editing a trained LightGBM model's leaf values?"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "lightgbm>=4.3",
+    "lightgbm==4.7.0",  # exact: the cached LLM conversations depend on the trained trees
     "numpy>=1.26",
     "scipy>=1.11",
     "pandas>=2.1",
     "scikit-learn>=1.4",
     "pyyaml>=6.0",
-    "pydantic>=2.5",
+    # Exact pin: tool error messages sent to the LLM embed pydantic's version, and the
+    # cache key covers the conversation, so replaying llm_cache/ needs this exact version.
+    "pydantic==2.14.4",
     "matplotlib>=3.8",
 ]
 
