@@ -153,3 +153,48 @@ def compare_arms(
             }
         )
     return pd.DataFrame(rows)
+
+
+# --------------------------------------------------------------------------- #
+# PLAN §8 (amended 2026-11-25): map comparisons to publishable answers
+# --------------------------------------------------------------------------- #
+QUESTIONS = (
+    ("Q1", "sparse_opt", "beats the numerical optimizer (same data, same 10-leaf budget)"),
+    ("Q2", "original", "improves on the unedited model"),
+    ("Q3", "retrain", "beats retraining on train + calibration"),
+)
+
+
+def verdict(mean_diff: float, excludes_0: bool) -> str:
+    """'yes' (a better, CI excludes 0), 'worse' (a worse, CI excludes 0) or 'no difference'."""
+    if not excludes_0:
+        return "no difference"
+    return "yes" if mean_diff < 0 else "worse"
+
+
+def decision_table(df: pd.DataFrame, llm_arms=("llm_select/named", "llm_direct/named"), n_boot: int = 10_000):
+    """One row per (LLM arm, dataset, question) with the seed-clustered CI and the §8 verdict.
+
+    ``df`` must already carry LLM arms labelled by variant (``runner.with_arm_labels``).
+    """
+    rows = []
+    present = set(df["arm"])
+    for arm in llm_arms:
+        if arm not in present:
+            continue
+        for q, base, text in QUESTIONS:
+            if base not in present:
+                continue
+            for _, r in compare_arms(df, arm, base, n_boot=n_boot).iterrows():
+                rows.append({"arm": arm, "dataset": r["dataset"], "question": q, "vs": base, "meaning": text,
+                             "mean_diff": r["mean_diff"], "rel_pct": r["mean_rel_diff_pct"],
+                             "ci_lo": r["cluster_ci_lo"], "ci_hi": r["cluster_ci_hi"],
+                             "wins": f"{r['a_wins']}/{r['n']}",
+                             "verdict": verdict(r["mean_diff"], r["cluster_ci_excludes_0"])})
+    return pd.DataFrame(rows)
+
+
+def headline(dt: pd.DataFrame) -> dict[str, bool]:
+    """Per LLM arm: may we publish "beats supervised ML"? (Q1-Q3 all 'yes' on every dataset.)"""
+    return {a: bool((g["verdict"] == "yes").all() and g["question"].nunique() == 3)
+            for a, g in dt.groupby("arm", sort=False)}

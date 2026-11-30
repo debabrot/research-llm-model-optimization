@@ -64,3 +64,13 @@ def test_run_grid_end_to_end(tmp_path):
     assert recs and not any("test" in k for r in recs for k in r)
     assert sum(r["chosen"] for r in recs if r["arm"] == "sparse_opt") == 1
     assert "Paired differences" in summarize(df)
+
+
+def test_decision_table_and_headline(toy_df):
+    from tree_surgery.evaluation import decision_table, headline, verdict
+
+    assert verdict(-0.1, True) == "yes" and verdict(0.1, True) == "worse" and verdict(-0.1, False) == "no difference"
+    df = toy_df.replace({"arm": {"a": "llm_select/named", "b": "sparse_opt"}})
+    dt = decision_table(df)
+    assert set(dt.question) == {"Q1"} and (dt.verdict == "yes").all()
+    assert headline(dt) == {"llm_select/named": False}  # Q2/Q3 missing: no headline claim

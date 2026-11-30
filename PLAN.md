@@ -4,6 +4,8 @@
 
 Status: final plan, v1 (2026-11-17). Changes after experiments start must be logged in the changelog at the bottom.
 
+**Progress (2026-11-30):** Phases 1–3 done; Phase 4 run 0 of 3 done; preliminary conclusion published (see the last changelog entry). Not done: Phase 4 runs 1–2, the Phase 5 corruption experiment.
+
 ---
 
 ## 1. Question
@@ -377,3 +379,24 @@ research-llm-model-optimization/
 
   **Full-grid projection:** `llm_select` ≈ $0.74 (measured 2026-11-24 at the 4K cap with no failures, so its answers already fit and the higher cap shouldn't change its cost) + `llm_direct` ≈ $1.14 → ≈ $1.88 ≈ ₹179, plus ₹9.28 spent ≈ **₹188 of the ₹200 cap**. Too thin to run all 3 runs blind. **Plan:** Phase 4 runs `--run-ids 0` over the whole grid first (≈ ₹60), then re-projects from actual spend. If runs 1–2 don't fit, either stop at 2 runs per cell (logged as a deviation) or raise the cap; decide then.
 - 2026-11-25: **Decision rule amended (§8), before any Phase 4 LLM run.** Prompted by Phase 2 (`sparse_opt` is worse than `original` on D1) and the Phase 3 dry run (a scripted mock with no LLM "beat" `sparse_opt` on D1, and the unclustered CI over 3 runs per seed was narrower than the seed-clustered one). Changes: (a) the headline claim now also requires beating `original` (Q2) and `retrain` (Q3), not only `sparse_opt`; the old "practically useful: no worse than `retrain`" criterion is replaced by Q3; (c) decisions use the seed-clustered CI. Not adopted: (b), a no-edit fallback candidate for every edit arm; with Q2 in place it adds little, and it would change the Phase 2 arms. Framing made explicit: the rule maps results to publishable claims; negative results are reported as findings. Runner summary now lists Q1–Q3 for both LLM arms and `named` − `anon`.
+- 2026-11-30: **Phase 4 run 0 complete; study paused here and a preliminary conclusion published.** Full grid, run index 0 only: 2 datasets × 5 seeds × {`llm_select`, `llm_direct`} × {named, anon}, DeepSeek V4.1 Flash. 222 calls, 1.08M tokens in, 0.73M out, $0.648; 10/400 candidates failed (one `llm_direct/anon` session per dataset). Project LLM spend to date: $0.708 ≈ ₹67 of ₹200. Results: `results/phase4_run0/`.
+
+  **§8 verdicts (seed-clustered 95% CI; with one run per seed it equals the plain CI):**
+
+  | Arm | Dataset | Q1 vs `sparse_opt` | Q2 vs `original` | Q3 vs `retrain` |
+  |---|---|---|---|---|
+  | `llm_select/named` | D1 delivery | **yes** −0.17% (5/5) | no difference −0.01% | no difference +0.06% |
+  | `llm_select/named` | D2 california | no difference −0.01% | no difference −0.03% | **worse** +1.84% (0/5) |
+  | `llm_direct/named` | D1 delivery | no difference +0.21% | **worse** +0.38% (0/5) | **worse** +0.44% |
+  | `llm_direct/named` | D2 california | **worse** +0.59% (0/5) | **worse** +0.57% (0/5) | **worse** +2.45% (0/5) |
+
+  Semantics: `llm_select` named − anon shows no difference on either dataset. `llm_direct` named − anon on D1 is −1.54% (CI excludes 0, 3/5 seeds): both variants are worse than `original`, so this reads "feature names made harmful edits less harmful", and it rests mainly on two seeds where `anon` was very bad (seeds 3 and 4).
+
+  **Preliminary conclusion:** in this setting the LLM did not beat standard supervised ML. No arm earns the headline claim (Q1–Q3 all "yes" on both datasets). `llm_select` matches the unedited model; its only "yes" (Q1 on D1) comes from `sparse_opt` being worse than `original` there, so it is not reported as added value. `llm_direct` lowers calibration RMSE (D1: 4.18 vs 4.22) but raises test RMSE and moves further from the true function (D1 RMSE vs truth 1.444 vs 1.420): hand-chosen deltas without ridge shrinkage fit calibration noise. `retrain` remains the only method that clearly helps (D2 −1.84%).
+
+  **Deviations from the plan (recorded before publishing):**
+  1. **1 of 3 LLM runs per cell** (§6/§7 specify 3). Runs 1–2 (≈ ₹123) were not run, so LLM sampling variance is not measured. Verdicts are from n = 5 seeds; the Wilcoxon p cannot go below 0.0625 at n = 5, so the CIs carry the decision.
+  2. **Phase 5 corruption experiment (§9) not run.** The conclusion covers a well-tuned model with little to fix; it says nothing about whether an LLM can locate planted damage.
+  3. Notebook 02 (run the grid) not built. Notebook 03 (results and figures) builds from `results/phase4_run0/`.
+
+  **Reproducibility (verified):** `python -m tree_surgery.runner --arms all --llm replay --run-ids 0` with no API key reproduces all 90 rows of `results/phase4_run0/results.csv` exactly ($0 billed). That requires **`pydantic==2.14.4`** and **`lightgbm==4.7.0`**, now pinned in `pyproject.toml` and `requirements.txt`. Pydantic's validation-error text, which goes back to the LLM when it sends a bad `query_leaves` argument, embeds pydantic's version, and the cache key covers the conversation; a different pydantic version therefore misses the cache for any session with a bad query. A regression test replays committed cells (`tests/test_replay_committed.py`). Base models built on the author's machine and in the build sandbox matched exactly (`results/phase2` vs a local re-run).

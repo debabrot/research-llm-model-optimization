@@ -8,11 +8,37 @@ We take a trained LightGBM regressor, freeze its tree structure, and let differe
 |---|---|---|
 | 1 | Foundation: data, base model, leaf inspector, patcher, design matrix, tests, notebook 01 | ✅ done |
 | 2 | Non-LLM arms (`original`, `random_opt`, `sparse_opt`, `refit`, `retrain`) + runner | ✅ done (gate results below) |
-| 3 | LLM client (OpenRouter, cache/replay, budget guard), query tool, prompts, LLM arms (mock dry run) | ✅ done; real-call check found and fixed a token-cap issue, `llm_direct` re-check pending |
-| 4 | LLM arms on DeepSeek V4.1 Flash | next |
-| 5 | Corruption experiment, results notebook, blog post | – |
+| 3 | LLM client (OpenRouter, cache/replay, budget guard), query tool, prompts, LLM arms | ✅ done |
+| 4 | LLM arms on DeepSeek V4.1 Flash | ◐ run 0 of 3 done → **preliminary results below** |
+| 5 | Corruption experiment | not run |
 
-No LLM results yet. Phase 2 gate results (non-LLM arms) are [below](#phase-2-gate-results-non-llm-arms).
+## Results (preliminary: 1 LLM run per seed)
+
+**In this setting, the LLM did not beat standard supervised ML.** Letting it choose which leaves to edit (`llm_select`) left the model as good as it was. Letting it also choose the values (`llm_direct`) made the model slightly worse. Simply retraining on the extra data was the only method that clearly helped.
+
+The pre-registered rule ([PLAN.md §8](PLAN.md)) asks three questions of each LLM method. Each cell is the paired change in test RMSE over 5 seeds; a verdict needs the 95% CI to exclude 0.
+
+| LLM method | Dataset | Q1: better than a numerical optimizer (same data, same budget)? | Q2: better than the unedited model? | Q3: better than retraining? |
+|---|---|---|---|---|
+| `llm_select` (LLM picks leaves, ridge sets values) | delivery (synthetic) | yes, −0.17%* | no difference | no difference |
+| | California Housing | no difference | no difference | worse, +1.84% |
+| `llm_direct` (LLM picks leaves and values) | delivery (synthetic) | no difference | worse, +0.38% | worse, +0.44% |
+| | California Housing | worse, +0.59% | worse, +0.57% | worse, +2.45% |
+
+\* Only because the optimizer (`sparse_opt`) makes the model slightly worse on this dataset, and the LLM's leaf choices are less harmful. It is not counted as the LLM adding value.
+
+- **Picking numbers is where it goes wrong.** `llm_direct` lowers error on the calibration data it sees but raises it on test, and on the synthetic dataset it moves the model *away* from the true function (RMSE vs truth 1.444 vs 1.420 unedited). Ridge regression shrinks edits towards zero; the LLM's hand-picked deltas fit noise.
+- **Feature names barely matter.** With anonymised features (`f0…f7`), `llm_select` behaves the same. `llm_direct` was less harmful with real names on the delivery data (−1.5%), mostly from two seeds.
+- **There was little to fix.** The base models are early-stopped; no budgeted edit method, LLM or numerical, improved them. See [Phase 2 results](#phase-2-gate-results-non-llm-arms).
+- **Cost:** 222 calls to DeepSeek V4.1 Flash, 1.8M tokens, **$0.65** for the run (≈ ₹67 for the whole project, including the setup measurements).
+
+**Limitations.** One of the three planned LLM runs per seed, so LLM sampling variance isn't measured. One cheap model. LightGBM regression only, in-distribution data. The planned corruption experiment (can the LLM find deliberately broken leaves?) was not run, so these results say nothing about repairing a model that has something to repair. Details and every deviation: [PLAN.md changelog, 2026-11-30](PLAN.md).
+
+**Reproduce without an API key** (≈ 3 min; every LLM response comes from [`llm_cache/`](llm_cache/)):
+```bash
+python -m tree_surgery.runner --arms all --llm replay --run-ids 0 --out results/replay_check
+```
+Figures and tables: [`notebooks/03_results.ipynb`](notebooks/03_results.ipynb) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/debabrot/research-llm-model-optimization/blob/v0.4-preliminary/notebooks/03_results.ipynb). Replay needs the pinned `lightgbm==4.7.0` and `pydantic==2.14.4` (`uv sync` or `requirements.txt`): pydantic's error messages are part of some cached conversations.
 
 ---
 
@@ -68,6 +94,9 @@ python scripts/measure_tokens.py --approaches llm_direct     # one arm only
 
 # 7. Phase 4: one run index at a time (keeps a partial grid balanced if the budget cap is hit)
 python -m tree_surgery.runner --arms all --llm live --run-ids 0 --out results/phase4_run0
+
+# 8. Reproduce the published Phase 4 run 0 from the cache (no key, no spend)
+python -m tree_surgery.runner --arms all --llm replay --run-ids 0 --out results/replay_check
 ```
 
 Expected output from `quickstart.py` (D1, seed 0):
@@ -191,8 +220,10 @@ configs/experiment.yaml   all fixed settings (incl. LLM budget)
 tree_surgery/             the package
 scripts/                  quickstart.py, measure_tokens.py (Phase 3 gate), estimate_cost.py (pre-Phase 3 model)
 notebooks/01_…            leaf surgery walkthrough (Phase 1)
+notebooks/03_results      preliminary results: tables and blog figures (replay, no key)
 tests/                    pytest suite
 results/phase2/           non-LLM gate run (committed)
 results/phase3_mock_dryrun/  mock dry run of the full grid (machinery check, not a result)
+results/phase4_run0/      Phase 4 run 0: the published preliminary results (+ figures/ from notebook 03)
 llm_cache/                real LLM responses + spend ledger, from the Phase 3 gate onward (committed)
 ```
